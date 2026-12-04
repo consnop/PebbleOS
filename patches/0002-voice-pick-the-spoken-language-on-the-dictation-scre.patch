@@ -1,6 +1,6 @@
-From d4b574550b954895143399c2930c5cc3dd01429c Mon Sep 17 00:00:00 2001
+From c00057725e058bd66470e44f01a8e2825566a395 Mon Sep 17 00:00:00 2001
 From: consnop <consnop@users.noreply.github.com>
-Date: Tue, 10 Nov 2026 15:09:27 +0100
+Date: Fri, 4 Dec 2026 05:22:46 +0000
 Subject: [PATCH 2/3] voice: pick the spoken language on the dictation screen
 
 Phone-side transcription with auto-detection often guesses the wrong
@@ -26,11 +26,11 @@ written from the system work queue rather than the app's syscall.
 Assisted-by: LLM
 Signed-off-by: consnop <consnop@users.noreply.github.com>
 ---
- include/pbl/services/voice/voice.h            | 25 ++++++++
- include/pbl/services/voice_endpoint.h         | 22 +++++++
- include/pbl/services/voice_endpoint_private.h | 16 +++++
  pebble/applib/voice/voice_window.c            | 63 +++++++++++++++++++
  pebble/applib/voice/voice_window_private.h    |  6 +-
+ pebble/include/pebble/services/voice/voice.h  | 25 ++++++++
+ .../include/pebble/services/voice_endpoint.h  | 22 +++++++
+ .../pebble/services/voice_endpoint_private.h  | 16 +++++
  pebble/services/voice/voice.c                 | 51 ++++++++++++++-
  pebble/services/voice_endpoint/service.c      | 34 +++++++++-
  pebble/shell/normal/prefs.c                   | 18 ++++++
@@ -41,114 +41,8 @@ Signed-off-by: consnop <consnop@users.noreply.github.com>
  tests/pebble/services/test_voice_endpoint.c   | 53 ++++++++++++++++
  13 files changed, 305 insertions(+), 4 deletions(-)
 
-diff --git a/include/pbl/services/voice/voice.h b/include/pbl/services/voice/voice.h
-index 0c4ac337..4694a04e 100644
---- a/include/pbl/services/voice/voice.h
-+++ b/include/pbl/services/voice/voice.h
-@@ -114,6 +114,31 @@ void voice_cancel_dictation(VoiceSessionId session_id);
- /** @brief Initialize the voice service. */
- void voice_init(void);
- 
-+/** @brief Spoken language of dictation, picked on the dictation screen. */
-+typedef enum {
-+  VoiceLanguageSlovak,
-+  VoiceLanguageEnglish,
-+  VoiceLanguageGerman,
-+  VoiceLanguageCount,
-+} VoiceLanguage;
-+
-+/** @brief The spoken language sent with each dictation session, kept across reboots. */
-+VoiceLanguage voice_get_language(void);
-+
-+/**
-+ * @brief Change the spoken language.
-+ *
-+ * A session already set up with the phone is told about the change, so it applies to the
-+ * recording in progress as long as the phone has not started transcribing it.
-+ */
-+void voice_set_language(VoiceLanguage language);
-+
-+/** @brief Syscall wrapper of voice_get_language(). */
-+VoiceLanguage sys_voice_get_language(void);
-+
-+/** @brief Syscall wrapper of voice_set_language(). */
-+void sys_voice_set_language(VoiceLanguage language);
-+
- /**
-  * @brief Handle a session setup result received by the voice endpoint.
-  *
-diff --git a/include/pbl/services/voice_endpoint.h b/include/pbl/services/voice_endpoint.h
-index bca533e0..e6ce6520 100644
---- a/include/pbl/services/voice_endpoint.h
-+++ b/include/pbl/services/voice_endpoint.h
-@@ -93,4 +93,26 @@ void voice_endpoint_setup_session(VoiceEndpointSessionType session_type,
-                                   AudioEndpointSessionId session_id, AudioTransferInfoSpeex *info,
-                                   Uuid *app_uuid);
- 
-+/** @brief Length of a spoken language code: ISO 639-1, sent without terminator. */
-+#define VOICE_LANGUAGE_CODE_LEN (2)
-+
-+/**
-+ * @brief Like voice_endpoint_setup_session(), also telling the phone the spoken language.
-+ *
-+ * @param language #VOICE_LANGUAGE_CODE_LEN letter ISO 639-1 code, or nullptr to let the phone
-+ *                 detect it.
-+ */
-+void voice_endpoint_setup_session_with_language(VoiceEndpointSessionType session_type,
-+                                                AudioEndpointSessionId session_id,
-+                                                AudioTransferInfoSpeex *info, Uuid *app_uuid,
-+                                                const char *language);
-+
-+/**
-+ * @brief Tell the phone the spoken language of a session changed while it was recording.
-+ *
-+ * @param session_id Audio endpoint session of the session.
-+ * @param language #VOICE_LANGUAGE_CODE_LEN letter ISO 639-1 code.
-+ */
-+void voice_endpoint_send_language(AudioEndpointSessionId session_id, const char *language);
-+
- /** @} */
-diff --git a/include/pbl/services/voice_endpoint_private.h b/include/pbl/services/voice_endpoint_private.h
-index bbdcee68..f5ec70db 100644
---- a/include/pbl/services/voice_endpoint_private.h
-+++ b/include/pbl/services/voice_endpoint_private.h
-@@ -23,6 +23,8 @@ typedef enum {
-   MsgIdNLPResult = 0x03,
-   /** The phone switched to another dictation service, from the phone. */
-   MsgIdServiceRetry = 0x04,
-+  /** Spoken language changed during a session, from the watch. Outside the upstream range. */
-+  MsgIdSessionLanguage = 0x40,
- } MsgId;
- 
- /** @brief Attribute identifier in voice endpoint messages. */
-@@ -39,6 +41,8 @@ typedef enum {
-   VEAttributeIdReminder = 0x04,
-   /** 32-bit timestamp of an NLP result. */
-   VEAttributeIdTimestamp = 0x05,
-+  /** Spoken language, two-letter ISO 639-1 code without terminator. Outside the upstream range. */
-+  VEAttributeIdLanguage = 0x40,
- } VEAttributeId;
- 
- /** @brief Message flags. */
-@@ -112,4 +116,16 @@ typedef struct PBL_PACKED {
-   VoiceEndpointService service : 8;
- } ServiceRetryMsg;
- 
-+/** @brief Spoken language of a session in flight, from the watch. */
-+typedef struct PBL_PACKED {
-+  /** #MsgIdSessionLanguage. */
-+  MsgId msg_id : 8;
-+  /** Flags. */
-+  VEFlags flags;
-+  /** Audio endpoint session. */
-+  AudioEndpointSessionId session_id;
-+  /** Attributes: the language. */
-+  struct pbl_generic_attr_list attr_list;
-+} SessionLanguageMsg;
-+
- /** @} */
 diff --git a/pebble/applib/voice/voice_window.c b/pebble/applib/voice/voice_window.c
-index 96a63fd3..29cf616b 100644
+index bc99881ab..8de7a0e8c 100644
 --- a/pebble/applib/voice/voice_window.c
 +++ b/pebble/applib/voice/voice_window.c
 @@ -907,6 +907,57 @@ static void prv_shrink_progress_bar(VoiceUiData *data) {
@@ -250,14 +144,14 @@ index 96a63fd3..29cf616b 100644
    status_bar_layer_deinit(&data->mic_window.status_bar);
    event_service_client_unsubscribe(&data->voice_event_sub);
 diff --git a/pebble/applib/voice/voice_window_private.h b/pebble/applib/voice/voice_window_private.h
-index 53a58a2e..aa7b589e 100644
+index 53a58a2e7..9b3d063b6 100644
 --- a/pebble/applib/voice/voice_window_private.h
 +++ b/pebble/applib/voice/voice_window_private.h
 @@ -8,6 +8,8 @@
  
  #include <stdint.h>
  
-+#include <pbl/services/voice/voice.h>
++#include <pebble/services/voice/voice.h>
 +
  #include <applib/app_timer.h>
  #include <applib/event_service_client.h>
@@ -277,19 +171,127 @@ index 53a58a2e..aa7b589e 100644
    } mic_window;
  
    union {
+diff --git a/pebble/include/pebble/services/voice/voice.h b/pebble/include/pebble/services/voice/voice.h
+index a38b4a708..abed0a6ff 100644
+--- a/pebble/include/pebble/services/voice/voice.h
++++ b/pebble/include/pebble/services/voice/voice.h
+@@ -113,6 +113,31 @@ void voice_cancel_dictation(VoiceSessionId session_id);
+ /** @brief Initialize the voice service. */
+ void voice_init(void);
+ 
++/** @brief Spoken language of dictation, picked on the dictation screen. */
++typedef enum {
++  VoiceLanguageSlovak,
++  VoiceLanguageEnglish,
++  VoiceLanguageGerman,
++  VoiceLanguageCount,
++} VoiceLanguage;
++
++/** @brief The spoken language sent with each dictation session, kept across reboots. */
++VoiceLanguage voice_get_language(void);
++
++/**
++ * @brief Change the spoken language.
++ *
++ * A session already set up with the phone is told about the change, so it applies to the
++ * recording in progress as long as the phone has not started transcribing it.
++ */
++void voice_set_language(VoiceLanguage language);
++
++/** @brief Syscall wrapper of voice_get_language(). */
++VoiceLanguage sys_voice_get_language(void);
++
++/** @brief Syscall wrapper of voice_set_language(). */
++void sys_voice_set_language(VoiceLanguage language);
++
+ /**
+  * @brief Handle a session setup result received by the voice endpoint.
+  *
+diff --git a/pebble/include/pebble/services/voice_endpoint.h b/pebble/include/pebble/services/voice_endpoint.h
+index 303eaa102..85b9b1cb9 100644
+--- a/pebble/include/pebble/services/voice_endpoint.h
++++ b/pebble/include/pebble/services/voice_endpoint.h
+@@ -94,6 +94,28 @@ void voice_endpoint_setup_session(VoiceEndpointSessionType session_type,
+                                   AudioEndpointSessionId session_id, AudioTransferInfoSpeex *info,
+                                   Uuid *app_uuid);
+ 
++/** @brief Length of a spoken language code: ISO 639-1, sent without terminator. */
++#define VOICE_LANGUAGE_CODE_LEN (2)
++
++/**
++ * @brief Like voice_endpoint_setup_session(), also telling the phone the spoken language.
++ *
++ * @param language #VOICE_LANGUAGE_CODE_LEN letter ISO 639-1 code, or nullptr to let the phone
++ *                 detect it.
++ */
++void voice_endpoint_setup_session_with_language(VoiceEndpointSessionType session_type,
++                                                AudioEndpointSessionId session_id,
++                                                AudioTransferInfoSpeex *info, Uuid *app_uuid,
++                                                const char *language);
++
++/**
++ * @brief Tell the phone the spoken language of a session changed while it was recording.
++ *
++ * @param session_id Audio endpoint session of the session.
++ * @param language #VOICE_LANGUAGE_CODE_LEN letter ISO 639-1 code.
++ */
++void voice_endpoint_send_language(AudioEndpointSessionId session_id, const char *language);
++
+ /**
+  * @brief Keep the link of the phone fast for a voice session, or stop doing so.
+  *
+diff --git a/pebble/include/pebble/services/voice_endpoint_private.h b/pebble/include/pebble/services/voice_endpoint_private.h
+index 4eee44f42..6d01f18ff 100644
+--- a/pebble/include/pebble/services/voice_endpoint_private.h
++++ b/pebble/include/pebble/services/voice_endpoint_private.h
+@@ -24,6 +24,8 @@ typedef enum {
+   MsgIdNLPResult = 0x03,
+   /** The phone switched to another dictation service, from the phone. */
+   MsgIdServiceRetry = 0x04,
++  /** Spoken language changed during a session, from the watch. Outside the upstream range. */
++  MsgIdSessionLanguage = 0x40,
+ } MsgId;
+ 
+ /** @brief Attribute identifier in voice endpoint messages. */
+@@ -40,6 +42,8 @@ typedef enum {
+   VEAttributeIdReminder = 0x04,
+   /** 32-bit timestamp of an NLP result. */
+   VEAttributeIdTimestamp = 0x05,
++  /** Spoken language, two-letter ISO 639-1 code without terminator. Outside the upstream range. */
++  VEAttributeIdLanguage = 0x40,
+ } VEAttributeId;
+ 
+ /** @brief Message flags. */
+@@ -113,4 +117,16 @@ typedef struct PBL_PACKED {
+   VoiceEndpointService service : 8;
+ } ServiceRetryMsg;
+ 
++/** @brief Spoken language of a session in flight, from the watch. */
++typedef struct PBL_PACKED {
++  /** #MsgIdSessionLanguage. */
++  MsgId msg_id : 8;
++  /** Flags. */
++  VEFlags flags;
++  /** Audio endpoint session. */
++  AudioEndpointSessionId session_id;
++  /** Attributes: the language. */
++  struct pbl_generic_attr_list attr_list;
++} SessionLanguageMsg;
++
+ /** @} */
 diff --git a/pebble/services/voice/voice.c b/pebble/services/voice/voice.c
-index c8091f1a..3439a145 100644
+index 730ca27fd..0f521c90e 100644
 --- a/pebble/services/voice/voice.c
 +++ b/pebble/services/voice/voice.c
-@@ -25,6 +25,7 @@
- 
- #include <kernel/events.h>
+@@ -26,6 +26,7 @@
+ #include <pebble/services/voice/voice_speex.h>
+ #include <pebble/services/voice_endpoint.h>
  #include <process_management/app_manager.h>
 +#include <shell/prefs.h>
  
  PBL_LOG_MODULE_DEFINE(service_voice, CONFIG_SERVICE_VOICE_LOG_LEVEL);
  
-@@ -56,6 +57,16 @@ static Uuid s_app_uuid;
+@@ -57,6 +58,16 @@ static Uuid s_app_uuid;
  
  static AudioEndpointSessionId s_session_id = AUDIO_ENDPOINT_SESSION_INVALID_ID;
  
@@ -306,7 +308,7 @@ index c8091f1a..3439a145 100644
  static void prv_session_setup_timeout(struct pbl_work *work);
  static void prv_session_result_timeout(struct pbl_work *work);
  static PBL_DELAYED_WORK_DEFINE(s_setup_timeout, prv_session_setup_timeout);
-@@ -441,8 +452,9 @@ VoiceSessionId voice_start_dictation(VoiceEndpointSessionType session_type) {
+@@ -445,8 +456,9 @@ VoiceSessionId voice_start_dictation(VoiceEndpointSessionType session_type) {
  
    PBL_LOG_INFO("Send session setup message. Session type: %d", session_type);
    PBL_LOG_DBG("Calling voice_endpoint_setup_session");
@@ -318,7 +320,7 @@ index c8091f1a..3439a145 100644
  
    s_timeout_generation = s_session_generation;
    pbl_delayed_work_cancel(&s_result_timeout);
-@@ -795,6 +807,41 @@ unlock:
+@@ -799,6 +811,41 @@ unlock:
    pbl_mutex_unlock(&s_lock);
  }
  
@@ -361,10 +363,10 @@ index c8091f1a..3439a145 100644
              (VAL, VoiceEndpointSessionType, session_type)) {
    if ((session_type >= VoiceEndpointSessionTypeCount) ||
 diff --git a/pebble/services/voice_endpoint/service.c b/pebble/services/voice_endpoint/service.c
-index cb3681a3..02ee178f 100644
+index 4e1460655..f78d73b95 100644
 --- a/pebble/services/voice_endpoint/service.c
 +++ b/pebble/services/voice_endpoint/service.c
-@@ -233,6 +233,13 @@ void voice_endpoint_protocol_msg_callback(struct pbl_pp_session *session, const
+@@ -242,6 +242,13 @@ void voice_endpoint_set_fast_link(bool fast) {
  void voice_endpoint_setup_session(VoiceEndpointSessionType session_type,
                                    AudioEndpointSessionId session_id, AudioTransferInfoSpeex *info,
                                    Uuid *app_uuid) {
@@ -376,9 +378,9 @@ index cb3681a3..02ee178f 100644
 +                                                AudioTransferInfoSpeex *info, Uuid *app_uuid,
 +                                                const char *language) {
    struct pbl_pp_session *comm_session = pbl_pp_session_get_system();
-   pbl_pp_session_set_responsiveness(comm_session, PBL_BT_CONSUMER_PP_VOICE_ENDPOINT,
-                                     PBL_BT_RESPONSE_TIME_MIN,
-@@ -241,7 +248,8 @@ void voice_endpoint_setup_session(VoiceEndpointSessionType session_type,
+ 
+   voice_endpoint_set_fast_link(true);
+@@ -249,7 +256,8 @@ void voice_endpoint_setup_session(VoiceEndpointSessionType session_type,
    // We're only sending one attribute now: the speex audio transfer info packet
    size_t size = sizeof(SessionSetupMsg) + sizeof(struct pbl_generic_attr) +
                  sizeof(AudioTransferInfoSpeex) +
@@ -388,7 +390,7 @@ index cb3681a3..02ee178f 100644
    SessionSetupMsg *msg = pbl_malloc_check(size);
    *msg = (SessionSetupMsg){
      .msg_id = MsgIdSessionSetup,
-@@ -270,9 +278,33 @@ void voice_endpoint_setup_session(VoiceEndpointSessionType session_type,
+@@ -278,9 +286,33 @@ void voice_endpoint_setup_session(VoiceEndpointSessionType session_type,
    attr = pbl_generic_attr_add(attr, VEAttributeIdAudioTransferInfoSpeex, info,
                                sizeof(AudioTransferInfoSpeex));
  
@@ -423,18 +425,18 @@ index cb3681a3..02ee178f 100644
 +  pbl_free(msg);
 +}
 diff --git a/pebble/shell/normal/prefs.c b/pebble/shell/normal/prefs.c
-index 3645d0bc..d53a4d13 100644
+index 262fcf482..26cef8844 100644
 --- a/pebble/shell/normal/prefs.c
 +++ b/pebble/shell/normal/prefs.c
-@@ -12,6 +12,7 @@
- #include <pbl/services/light.h>
- #include <pbl/services/touch/touch.h>
- #include <pbl/services/touch/touch_nav_service.h>
-+#include <pbl/services/voice/voice.h>
- #include <pbl/util/units.h>
- 
- #include <applib/graphics/gtypes.h>
-@@ -211,6 +212,10 @@ static bool s_language_english = false;
+@@ -20,6 +20,7 @@
+ #include <pebble/services/light.h>
+ #include <pebble/services/touch/touch.h>
+ #include <pebble/services/touch/touch_nav_service.h>
++#include <pebble/services/voice/voice.h>
+ #include <popups/timeline/peek.h>
+ #include <process_management/app_install_manager.h>
+ #include <resource/language_pack.h>
+@@ -212,6 +213,10 @@ static bool s_language_english = false;
  #define PREF_KEY_LANGUAGE "language"
  static uint8_t s_language = ShellLanguageInstalledPack;
  
@@ -445,7 +447,7 @@ index 3645d0bc..d53a4d13 100644
  typedef struct QuickLaunchPreference {
    bool enabled;
    Uuid uuid;
-@@ -685,6 +690,11 @@ static bool prv_set_s_language_english(bool *english) {
+@@ -695,6 +700,11 @@ static bool prv_set_s_language_english(bool *english) {
  
  static void prv_pref_store(const char *key, const void *value, size_t val_len);
  
@@ -457,7 +459,7 @@ index 3645d0bc..d53a4d13 100644
  static bool prv_set_s_language(uint8_t *language) {
    if (*language >= ShellLanguageCount) {
      s_language = ShellLanguageInstalledPack;
-@@ -2555,3 +2565,11 @@ void shell_prefs_set_dark_mode_schedule(const DarkModeSchedule *schedule) {
+@@ -2633,3 +2643,11 @@ void shell_prefs_set_dark_mode_schedule(const DarkModeSchedule *schedule) {
      prv_pref_set(PREF_KEY_DARK_MODE_SCHEDULE, schedule, sizeof(*schedule));
    }
  }
@@ -470,7 +472,7 @@ index 3645d0bc..d53a4d13 100644
 +  prv_pref_set(PREF_KEY_DICTATION_LANGUAGE, &language, sizeof(language));
 +}
 diff --git a/pebble/shell/normal/prefs_values.h.inc b/pebble/shell/normal/prefs_values.h.inc
-index 6d7ba5b1..04838a95 100644
+index 079537dc2..66c53d3c2 100644
 --- a/pebble/shell/normal/prefs_values.h.inc
 +++ b/pebble/shell/normal/prefs_values.h.inc
 @@ -33,6 +33,7 @@
@@ -482,7 +484,7 @@ index 6d7ba5b1..04838a95 100644
    PREFS_MACRO(PREF_KEY_QUICK_LAUNCH_DOWN, s_quick_launch_down)
    PREFS_MACRO(PREF_KEY_QUICK_LAUNCH_SELECT, s_quick_launch_select)
 diff --git a/pebble/shell/prefs.h b/pebble/shell/prefs.h
-index e803901c..f1d60d9d 100644
+index e803901ce..f1d60d9d1 100644
 --- a/pebble/shell/prefs.h
 +++ b/pebble/shell/prefs.h
 @@ -238,6 +238,10 @@ ShellLanguage shell_prefs_get_language(void);
@@ -497,18 +499,18 @@ index e803901c..f1d60d9d 100644
  void timeline_prefs_set_settings_opened(uint8_t version);
  void timeline_peek_prefs_set_enabled(bool enabled);
 diff --git a/pebble/shell/prf/stubs.c b/pebble/shell/prf/stubs.c
-index e699a363..efd0aa00 100644
+index a61ebc2d8..a09cbf566 100644
 --- a/pebble/shell/prf/stubs.c
 +++ b/pebble/shell/prf/stubs.c
-@@ -11,6 +11,7 @@
- #include <pbl/services/notifications/alerts_private.h>
- #include <pbl/services/notifications/do_not_disturb.h>
- #include <pbl/services/persist.h>
-+#include <pbl/services/voice/voice.h>
- #include <pbl/util/uuid.h>
- 
- #include <kernel/events.h>
-@@ -357,3 +358,10 @@ void timeline_peek_handle_process_start(void) {
+@@ -16,6 +16,7 @@
+ #include <pebble/services/notifications/alerts_private.h>
+ #include <pebble/services/notifications/do_not_disturb.h>
+ #include <pebble/services/persist.h>
++#include <pebble/services/voice/voice.h>
+ #include <popups/crashed_ui.h>
+ #include <popups/mic_banner.h>
+ #include <popups/notifications/notification_window.h>
+@@ -362,3 +363,10 @@ void timeline_peek_handle_process_start(void) {
  
  void timeline_peek_handle_process_kill(void) {
  }
@@ -520,17 +522,17 @@ index e699a363..efd0aa00 100644
 +void shell_prefs_set_dictation_language(uint8_t language) {
 +}
 diff --git a/pebble/shell/sdk/stubs.c b/pebble/shell/sdk/stubs.c
-index c9236c60..24edede4 100644
+index 2e95f0934..af6297bf9 100644
 --- a/pebble/shell/sdk/stubs.c
 +++ b/pebble/shell/sdk/stubs.c
-@@ -6,6 +6,7 @@
- #include <pbl/drivers/backlight.h>
- #include <pbl/services/activity/activity.h>
- #include <pbl/services/timeline/peek.h>
-+#include <pbl/services/voice/voice.h>
- #include <pbl/util/units.h>
- #include <pbl/util/uuid.h>
+@@ -9,6 +9,7 @@
  
+ #include <pebble/services/activity/activity.h>
+ #include <pebble/services/timeline/peek.h>
++#include <pebble/services/voice/voice.h>
+ #include <process_management/pebble_process_md.h>
+ #include <resource/resource_ids.auto.h>
+ #include <shell/prefs.h>
 @@ -208,3 +209,10 @@ uint8_t activity_prefs_heart_get_zone2_threshold(void) {
  uint8_t activity_prefs_heart_get_zone3_threshold(void) {
    return 172;
@@ -543,10 +545,10 @@ index c9236c60..24edede4 100644
 +void shell_prefs_set_dictation_language(uint8_t language) {
 +}
 diff --git a/tests/pebble/services/test_voice_endpoint.c b/tests/pebble/services/test_voice_endpoint.c
-index 721b410b..ac84fbf1 100644
+index 26b0777b9..1adf507c8 100644
 --- a/tests/pebble/services/test_voice_endpoint.c
 +++ b/tests/pebble/services/test_voice_endpoint.c
-@@ -266,6 +266,59 @@ void test_voice_endpoint__send_session_setup_app_initiated(void) {
+@@ -265,6 +265,59 @@ void test_voice_endpoint__send_session_setup_app_initiated(void) {
    fake_comm_session_process_send_next();
  }
  
@@ -607,5 +609,5 @@ index 721b410b..ac84fbf1 100644
    uint8_t setup_response[] = {
      0x01,                   // Message ID: Session setup
 -- 
-2.55.0
+2.43.0
 
