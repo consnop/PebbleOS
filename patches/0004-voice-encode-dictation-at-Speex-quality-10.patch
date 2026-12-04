@@ -1,0 +1,56 @@
+From 0d2b463d48272fb1cb5fd303314d8c9fdabcea0d Mon Sep 17 00:00:00 2001
+From: consnop <consnop@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 12:31:45 +0100
+Subject: [PATCH] voice: encode dictation at Speex quality 10
+
+The encoder set quality 6 and then a 9.8 kbps bit rate. Setting a bit
+rate overrides the quality (libspeex picks the highest quality under it),
+so dictation ran at wideband quality 3. At that rate the 4-8 kHz band is
+mostly noise filling: recordings decoded on the phone show speech barely
+above the background there, which is where s, f and t live.
+
+Drop the bit rate and encode at quality 10 (42.2 kbps, about 106 bytes a
+frame). Frames still fit MAX_ENCODED_FRAME_SIZE (200) and the 320 byte
+bits buffer, and the phone's decoder reads the mode from each frame.
+App mic streams share the encoder and get the same quality.
+
+The audio endpoint still drops a frame when the send buffer is full and
+logs the count at the end of the session, so a link that can't keep up
+shows there.
+
+Assisted-by: LLM
+Signed-off-by: consnop <consnop@users.noreply.github.com>
+---
+ pebble/services/voice/voice_speex.c | 9 +++------
+ 1 file changed, 3 insertions(+), 6 deletions(-)
+
+diff --git a/pebble/services/voice/voice_speex.c b/pebble/services/voice/voice_speex.c
+index bf259043b..0a56237b4 100644
+--- a/pebble/services/voice/voice_speex.c
++++ b/pebble/services/voice/voice_speex.c
+@@ -49,8 +49,9 @@ static unsigned int s_users;
+ 
+ // Speex configuration
+ #define SPEEX_SAMPLE_RATE      16000 // 16 kHz wideband
+-#define SPEEX_BIT_RATE         9800  // 9.8 kbps
+-#define SPEEX_QUALITY          6     // Quality level (0-10)
++// Quality 10 is 42.2 kbps in wideband mode. Anything lower leaves 4-8 kHz (the s, f, t sounds)
++// mostly to noise filling, which costs speech recognition more than the link costs to carry it.
++#define SPEEX_QUALITY          10    // Quality level (0-10)
+ #define SPEEX_COMPLEXITY       1     // Complexity (1-10, lower for embedded)
+ #define SPEEX_BITS_BUFFER_SIZE 320   // Holds an encoded frame
+ #define SPEEX_AUDIO_GAIN       3     // Audio gain multiplier (3x)
+@@ -104,10 +105,6 @@ static bool prv_init_locked(void) {
+   speex_encoder_ctl(s_encoder.enc_state, SPEEX_SET_SAMPLING_RATE, &tmp);
+   PBL_LOG_DBG("Set sample rate to: %d", tmp);
+ 
+-  tmp = SPEEX_BIT_RATE;
+-  speex_encoder_ctl(s_encoder.enc_state, SPEEX_SET_BITRATE, &tmp);
+-  PBL_LOG_DBG("Set bit rate to: %d", tmp);
+-
+   // Get actual parameters
+   int actual_sample_rate, actual_bit_rate;
+   speex_encoder_ctl(s_encoder.enc_state, SPEEX_GET_SAMPLING_RATE, &actual_sample_rate);
+-- 
+2.55.0
+
