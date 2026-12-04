@@ -1,4 +1,4 @@
-From 0d2b463d48272fb1cb5fd303314d8c9fdabcea0d Mon Sep 17 00:00:00 2001
+From 37836078d43192fad177d02f2ed6766a0578b254 Mon Sep 17 00:00:00 2001
 From: consnop <consnop@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 12:31:45 +0100
 Subject: [PATCH] voice: encode dictation at Speex quality 10
@@ -14,6 +14,16 @@ frame). Frames still fit MAX_ENCODED_FRAME_SIZE (200) and the 320 byte
 bits buffer, and the phone's decoder reads the mode from each frame.
 App mic streams share the encoder and get the same quality.
 
+Speex takes its scratch arrays from a buffer of NB_ENC_STACK bytes (the
+wideband half borrows the same one) and doesn't check its bounds. It was
+3000 bytes, sized for 9.8 kbps; higher qualities search bigger codebooks
+and overran it, which hard-faulted the watch in sb_encode as soon as
+dictation started. Encoding eight watch recordings with this Speex build
+on a host (complexity 1, fixed point, buffer prefilled with a pattern)
+gives a high-water mark of 2436 bytes at 9.8 kbps, 4958 at quality 8 and
+4868 at quality 10, so the buffer is now 6144 bytes. It's allocated only
+while the encoder is in use.
+
 The audio endpoint still drops a frame when the send buffer is full and
 logs the count at the end of the session, so a link that can't keep up
 shows there.
@@ -22,7 +32,8 @@ Assisted-by: LLM
 Signed-off-by: consnop <consnop@users.noreply.github.com>
 ---
  pebble/services/voice/voice_speex.c | 9 +++------
- 1 file changed, 3 insertions(+), 6 deletions(-)
+ third_party/speex/CMakeLists.txt    | 5 +++--
+ 2 files changed, 6 insertions(+), 8 deletions(-)
 
 diff --git a/pebble/services/voice/voice_speex.c b/pebble/services/voice/voice_speex.c
 index bf259043b..0a56237b4 100644
@@ -51,6 +62,23 @@ index bf259043b..0a56237b4 100644
    // Get actual parameters
    int actual_sample_rate, actual_bit_rate;
    speex_encoder_ctl(s_encoder.enc_state, SPEEX_GET_SAMPLING_RATE, &actual_sample_rate);
+diff --git a/third_party/speex/CMakeLists.txt b/third_party/speex/CMakeLists.txt
+index 9253dcdc5..0ee11dc00 100644
+--- a/third_party/speex/CMakeLists.txt
++++ b/third_party/speex/CMakeLists.txt
+@@ -51,9 +51,10 @@ set(speex_defines
+   DISABLE_WARNINGS
+   DISABLE_NOTIFICATIONS
+ )
+-# Wideband at 9800 bit/s, complexity 1
++# The encoder's scratch arrays come from this buffer, with no bounds check. Measured high-water
++# mark at complexity 1, wideband: 2436 bytes at 9800 bit/s, 4958 at quality 8, 4868 at quality 10.
+ list(APPEND speex_defines
+-  "NB_ENC_STACK=3000"
++  "NB_ENC_STACK=6144"
+   "NB_DEC_STACK=(1500*sizeof(spx_sig_t))"
+ )
+ set(speex_cflags
 -- 
 2.55.0
 
