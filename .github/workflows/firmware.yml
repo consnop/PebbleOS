@@ -218,9 +218,17 @@ jobs:
           pathlib.Path("out/firmware-feed.json").write_text(json.dumps(feed, indent=2) + "\n")
           PY
           cat out/firmware-feed.json
-          gh release delete "$RELEASE" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$RELEASE" out/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "$RELEASE" --notes-file notes.md --latest
+          # Asset uploads sometimes time out (HTTP 408 on a slot ELF, 2026-12-14): start over a few times.
+          for attempt in 1 2 3 4; do
+            gh release delete "$RELEASE" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+            if gh release create "$RELEASE" out/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                --title "$RELEASE" --notes-file notes.md --latest; then
+              break
+            fi
+            [ "$attempt" -lt 4 ] || exit 1
+            echo "::warning::release upload failed (attempt $attempt), retrying"
+            sleep $((attempt * 30))
+          done
       # A release resolves this tag's pipeline issues (conflicts and build failures).
       - env:
           GH_TOKEN: ${{ github.token }}
